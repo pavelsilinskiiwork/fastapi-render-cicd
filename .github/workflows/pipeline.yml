@@ -85,10 +85,14 @@ jobs:
           kubectl port-forward svc/fastapi-app 8080:80 &
           sleep 3
           python3 scripts/smoke_test.py http://localhost:8080 --sha "${GITHUB_SHA}" --timeout 60 --interval 2
-      - name: A second rollout keeps the Service answering and reports the new value
+      - name: A second rollout is served through the Service and reports the new value
         run: |
           kubectl set env deployment/fastapi-app GIT_SHA=second-rollout
           kubectl rollout status deployment/fastapi-app --timeout=180s
+          # port-forward to a Service is bound to one pod; that pod was replaced, so open a new tunnel
+          pkill -f "kubectl port-forward" || true
+          kubectl port-forward svc/fastapi-app 8080:80 &
+          sleep 3
           python3 scripts/smoke_test.py http://localhost:8080 --sha second-rollout --timeout 60 --interval 2
       - name: Cluster state on failure
         if: failure()

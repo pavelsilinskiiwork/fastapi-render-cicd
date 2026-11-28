@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastapi-app
+  labels:
+    app.kubernetes.io/name: fastapi-app
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never drop below the desired count while rolling out
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fastapi-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fastapi-app
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000          # the `appuser` created in the Dockerfile
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: fastapi-render-cicd:latest   # the tag is set by kustomization.yaml (CI sets it to the commit under test)
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: GIT_SHA
+              value: "dev"        # CI replaces this with the commit, so /version proves which build is running
+          startupProbe:           # gives a slow start time without loosening the liveness probe
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:         # traffic only reaches pods that answer
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:          # restart a pod that is up but stuck
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}   # no CPU limit on purpose: it throttles latency-sensitive services
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

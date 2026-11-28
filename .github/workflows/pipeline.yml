@@ -57,8 +57,48 @@ jobs:
         if: failure()
         run: docker logs svc
 
+  kubernetes:
+    # Deploy the manifests to a throw-away Kubernetes cluster (kind) and prove the pods become ready and serve this commit.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Manifests are valid Kubernetes objects (kubeconform, schema of Kubernetes 1.31)
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          ./kubeconform -strict -summary -kubernetes-version 1.31.0 -ignore-filename-pattern kustomization k8s/*.yaml
+      - run: docker build -t fastapi-render-cicd:ci .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+      - run: kind load docker-image fastapi-render-cicd:ci --name ci
+      - name: Point the manifests at the image and commit under test
+        run: |
+          sed -i 's/newTag: latest/newTag: ci/' k8s/kustomization.yaml
+          sed -i "s/value: \"dev\"/value: \"${GITHUB_SHA}\"/" k8s/deployment.yaml
+      - name: Apply and wait for the rollout
+        run: |
+          kubectl apply -k k8s
+          kubectl rollout status deployment/fastapi-app --timeout=180s
+          kubectl get pods,svc,hpa,pdb -o wide
+      - name: Smoke test through the Service
+        run: |
+          kubectl port-forward svc/fastapi-app 8080:80 &
+          sleep 3
+          python3 scripts/smoke_test.py http://localhost:8080 --sha "${GITHUB_SHA}" --timeout 60 --interval 2
+      - name: A second rollout keeps the Service answering and reports the new value
+        run: |
+          kubectl set env deployment/fastapi-app GIT_SHA=second-rollout
+          kubectl rollout status deployment/fastapi-app --timeout=180s
+          python3 scripts/smoke_test.py http://localhost:8080 --sha second-rollout --timeout 60 --interval 2
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods
+          kubectl logs -l app.kubernetes.io/name=fastapi-app --tail=100
+
   deploy:
-    needs: [lint, test, docker]
+    needs: [lint, test, docker, kubernetes]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
